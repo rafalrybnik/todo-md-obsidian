@@ -141,10 +141,14 @@ class TodoMdView extends ItemView {
   }
 
   private async render() {
+    // Read first (async), THEN clear and rebuild synchronously. Clearing
+    // before an await leaves a window where overlapping renders (active-leaf
+    // / file-open / vault-modify all fire) interleave and duplicate the panel.
+    const text = this.file ? await this.app.vault.cachedRead(this.file) : "";
+
     const root = this.contentEl;
     root.empty();
     root.addClass("tmt-root");
-
     this.renderHeader(root);
 
     if (!this.file) {
@@ -152,7 +156,6 @@ class TodoMdView extends ItemView {
       return;
     }
 
-    const text = await this.app.vault.cachedRead(this.file);
     const tasks = parseFile(text);
     this.renderQuickAdd(root);
     this.renderTasks(root, tasks);
