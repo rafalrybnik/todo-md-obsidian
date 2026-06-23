@@ -201,6 +201,9 @@ function toggleButton(
 
 export default class TodoMdPlugin extends Plugin {
   settings: TodoMdSettings = DEFAULT_SETTINGS;
+  /** Last file/folder clicked in the file explorer; the folder panel falls
+   *  back to it when no note is open. */
+  lastExplorerPath: string | null = null;
 
   async onload() {
     await this.loadSettings();
@@ -245,6 +248,30 @@ export default class TodoMdPlugin extends Plugin {
     this.registerEvent(this.app.vault.on("create", () => this.refreshGtd()));
     this.registerEvent(this.app.vault.on("delete", () => this.refreshGtd()));
     this.registerEvent(this.app.vault.on("rename", () => this.refreshGtd()));
+
+    // Track file-explorer selection (clicking a file or folder) so the folder
+    // panel can follow it when no note is open. Items carry a `data-path`.
+    this.registerDomEvent(document, "click", (evt) => {
+      const target = evt.target as HTMLElement | null;
+      const nav = target?.closest<HTMLElement>(
+        ".nav-file-title, .nav-folder-title",
+      );
+      const path = nav?.getAttribute("data-path");
+      if (path != null) {
+        this.lastExplorerPath = path;
+        this.refreshViews();
+      }
+    });
+  }
+
+  /** Folder of the last file-explorer selection (folder → itself, file →
+   *  parent), or null if nothing usable was clicked. */
+  explorerFolder(): TFolder | null {
+    if (!this.lastExplorerPath) return null;
+    const f = this.app.vault.getAbstractFileByPath(this.lastExplorerPath);
+    if (f instanceof TFolder) return f;
+    if (f instanceof TFile) return f.parent;
+    return null;
   }
 
   async loadSettings() {
@@ -310,8 +337,11 @@ class TodoMdView extends ItemView {
   }
 
   refresh() {
+    // The open note's folder drives the panel; with no note open, fall back to
+    // the file/folder selected in the file explorer, then the vault root.
     const active = this.app.workspace.getActiveFile();
-    this.folder = active?.parent ?? this.app.vault.getRoot();
+    this.folder =
+      active?.parent ?? this.plugin.explorerFolder() ?? this.app.vault.getRoot();
     void this.render();
   }
 
