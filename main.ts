@@ -18,7 +18,8 @@ import {
   toggleDone,
 } from "./src/parser";
 
-const VIEW_TYPE = "todo-md-tasks-view";
+const FOLDER_VIEW = "todo-md-tasks-view";
+const GTD_VIEW = "todo-md-gtd-view";
 const TODO_FILENAME = "todo.md";
 
 const PRIORITY_CLASS: Record<string, string> = {
@@ -30,20 +31,23 @@ const PRIORITY_CLASS: Record<string, string> = {
 type Scope = "folder" | "inherited";
 
 interface TodoMdSettings {
-  /** "folder": only the current folder's todo.md. "inherited": that file plus
-   *  every ancestor folder's todo.md up to the vault root. */
   scope: Scope;
 }
 
-const DEFAULT_SETTINGS: TodoMdSettings = {
-  scope: "folder",
-};
+const DEFAULT_SETTINGS: TodoMdSettings = { scope: "folder" };
 
-/** A todo.md file shown in the panel, tagged with its owning folder. */
 interface Source {
   folder: TFolder;
   file: TFile;
 }
+
+/** A task with the file it came from — the unit both views render and edit. */
+interface Located {
+  file: TFile;
+  task: Task;
+}
+
+// --- pure helpers -----------------------------------------------------------
 
 function todayIso(): string {
   const d = new Date();
@@ -63,9 +67,137 @@ function todoPathFor(folder: TFolder): string {
   return folder.isRoot() ? TODO_FILENAME : `${folder.path}/${TODO_FILENAME}`;
 }
 
+function fileFolderLabel(file: TFile): string {
+  return file.parent ? folderLabel(file.parent) : file.vault.getName();
+}
+
 function priRank(p: string | null): number {
   return p ? p.charCodeAt(0) - 65 : 99;
 }
+
+function isDeferred(t: Task, today: string): boolean {
+  const th = t.kv["t"];
+  return !!th && isIsoDate(th) && th > today;
+}
+
+function compareTasks(a: Task, b: Task): number {
+  if (a.done !== b.done) return a.done ? 1 : -1;
+  if (a.done && b.done) {
+    return (b.completedDate ?? "").localeCompare(a.completedDate ?? "");
+  }
+  const pr = priRank(a.priority) - priRank(b.priority);
+  if (pr !== 0) return pr;
+  const ad = a.kv["due"] ?? "9999-99-99";
+  const bd = b.kv["due"] ?? "9999-99-99";
+  if (ad !== bd) return ad < bd ? -1 : 1;
+  return (a.createdDate ?? "9999-99-99").localeCompare(b.createdDate ?? "9999-99-99");
+}
+
+function sortedDistinct(values: string[]): string[] {
+  return [...new Set(values)].sort((a, b) =>
+    a.toLowerCase().localeCompare(b.toLowerCase()),
+  );
+}
+
+// --- shared rendering / writing --------------------------------------------
+
+function renderDescription(app: App, el: HTMLElement, file: TFile, text: string) {
+  const re = /\[\[([^\]]+)\]\]/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) el.appendText(text.slice(last, m.index));
+    const [target, alias] = m[1].split("|");
+    const link = el.createSpan({ cls: "tmt-wikilink", text: alias ?? target });
+    link.addEventListener("click", (e) => {
+      e.stopPropagation();
+      app.workspace.openLinkText(target, file.path, false);
+    });
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) el.appendText(text.slice(last));
+}
+
+function renderTaskRow(
+  app: App,
+  list: HTMLElement,
+  file: TFile,
+  task: Task,
+  today: string,
+  onToggle: () => void,
+  sourceLabel?: string,
+) {
+  const row = list.createDiv({ cls: "tmt-task" + (task.done ? " is-done" : "") });
+
+  const checkbox = row.createEl("input", { type: "checkbox", cls: "tmt-check" });
+  checkbox.checked = task.done;
+  checkbox.addEventListener("click", (e) => {
+    e.preventDefault();
+    onToggle();
+  });
+
+  const main = row.createDiv({ cls: "tmt-task-main" });
+
+  if (task.priority) {
+    const cls = PRIORITY_CLASS[task.priority] ?? "tmt-pri-other";
+    main.createSpan({ cls: `tmt-badge ${cls}`, text: task.priority });
+  }
+
+  const desc = main.createSpan({ cls: "tmt-desc" });
+  renderDescription(app, desc, file, task.description || "(empty)");
+
+  const meta = main.createDiv({ cls: "tmt-meta" });
+  if (sourceLabel) {
+    meta.createSpan({ cls: "tmt-chip tmt-src-chip", text: sourceLabel });
+  }
+  for (const p of task.projects) {
+    meta.createSpan({ cls: "tmt-chip tmt-project", text: `+${p}` });
+  }
+  for (const c of task.contexts) {
+    meta.createSpan({ cls: "tmt-chip tmt-context", text: `@${c}` });
+  }
+  const due = task.kv["due"];
+  if (due) {
+    let cls = "tmt-chip tmt-due";
+    if (isIsoDate(due)) {
+      if (due < today) cls += " is-overdue";
+      else if (due === today) cls += " is-today";
+    }
+    meta.createSpan({ cls, text: `due ${due}` });
+  }
+}
+
+/** Atomically flip a task's state in `file`, matching the exact raw line so a
+ *  concurrent external edit is never overwritten. Returns true if applied. */
+async function toggleTaskIn(app: App, file: TFile, task: Task): Promise<boolean> {
+  const newLine = serialize(toggleDone(task, todayIso()));
+  let applied = false;
+  await app.vault.process(file, (data) => {
+    const lines = data.split("\n");
+    const idx = lines.indexOf(task.raw);
+    if (idx === -1) return data;
+    lines[idx] = newLine;
+    applied = true;
+    return lines.join("\n");
+  });
+  if (!applied) new Notice("todo.md changed externally — reloading");
+  return applied;
+}
+
+function toggleButton(
+  parent: HTMLElement,
+  label: string,
+  on: boolean,
+  onClick: () => void,
+) {
+  const btn = parent.createEl("button", {
+    cls: "tmt-toggle" + (on ? " is-on" : ""),
+    text: label,
+  });
+  btn.addEventListener("click", onClick);
+}
+
+// --- plugin -----------------------------------------------------------------
 
 export default class TodoMdPlugin extends Plugin {
   settings: TodoMdSettings = DEFAULT_SETTINGS;
@@ -73,13 +205,24 @@ export default class TodoMdPlugin extends Plugin {
   async onload() {
     await this.loadSettings();
 
-    this.registerView(VIEW_TYPE, (leaf) => new TodoMdView(leaf, this));
+    this.registerView(FOLDER_VIEW, (leaf) => new TodoMdView(leaf, this));
+    this.registerView(GTD_VIEW, (leaf) => new GtdView(leaf, this));
 
-    this.addRibbonIcon("checkmark", "todo.md Tasks", () => this.activateView());
+    this.addRibbonIcon("checkmark", "todo.md Tasks (folder)", () =>
+      this.activateView(FOLDER_VIEW),
+    );
+    this.addRibbonIcon("list-checks", "todo.md Tasks (all)", () =>
+      this.activateView(GTD_VIEW),
+    );
     this.addCommand({
       id: "open-todo-md-panel",
-      name: "Open todo.md panel",
-      callback: () => this.activateView(),
+      name: "Open todo.md panel (current folder)",
+      callback: () => this.activateView(FOLDER_VIEW),
+    });
+    this.addCommand({
+      id: "open-todo-md-gtd",
+      name: "Open todo.md global tasks (GTD)",
+      callback: () => this.activateView(GTD_VIEW),
     });
 
     this.addSettingTab(new TodoMdSettingTab(this.app, this));
@@ -97,6 +240,11 @@ export default class TodoMdPlugin extends Plugin {
         }
       }),
     );
+    // The global view's task set also changes when todo.md files are created,
+    // deleted or renamed.
+    this.registerEvent(this.app.vault.on("create", () => this.refreshGtd()));
+    this.registerEvent(this.app.vault.on("delete", () => this.refreshGtd()));
+    this.registerEvent(this.app.vault.on("rename", () => this.refreshGtd()));
   }
 
   async loadSettings() {
@@ -109,29 +257,37 @@ export default class TodoMdPlugin extends Plugin {
   }
 
   refreshViews() {
-    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
+    for (const leaf of this.app.workspace.getLeavesOfType(FOLDER_VIEW)) {
       (leaf.view as TodoMdView).refresh();
+    }
+    this.refreshGtd();
+  }
+
+  refreshGtd() {
+    for (const leaf of this.app.workspace.getLeavesOfType(GTD_VIEW)) {
+      (leaf.view as GtdView).refresh();
     }
   }
 
-  async activateView() {
-    const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE);
+  async activateView(type: string) {
+    const existing = this.app.workspace.getLeavesOfType(type);
     if (existing.length > 0) {
       this.app.workspace.revealLeaf(existing[0]);
       return;
     }
     const leaf = this.app.workspace.getRightLeaf(false);
     if (!leaf) return;
-    await leaf.setViewState({ type: VIEW_TYPE, active: true });
+    await leaf.setViewState({ type, active: true });
     this.app.workspace.revealLeaf(leaf);
   }
 }
+
+// --- folder-scoped view -----------------------------------------------------
 
 class TodoMdView extends ItemView {
   private plugin: TodoMdPlugin;
   private showCompleted = false;
   private showDeferred = false;
-  /** The active note's folder; quick-add always targets ITS todo.md. */
   private folder: TFolder | null = null;
 
   constructor(leaf: WorkspaceLeaf, plugin: TodoMdPlugin) {
@@ -139,13 +295,13 @@ class TodoMdView extends ItemView {
     this.plugin = plugin;
   }
 
-  getViewType(): string {
-    return VIEW_TYPE;
+  getViewType() {
+    return FOLDER_VIEW;
   }
-  getDisplayText(): string {
+  getDisplayText() {
     return "todo.md Tasks";
   }
-  getIcon(): string {
+  getIcon() {
     return "checkmark";
   }
 
@@ -159,7 +315,6 @@ class TodoMdView extends ItemView {
     void this.render();
   }
 
-  /** The todo.md files to display, nearest folder first. */
   private resolveSources(folder: TFolder): Source[] {
     const sources: Source[] = [];
     const add = (f: TFolder) => {
@@ -181,9 +336,6 @@ class TodoMdView extends ItemView {
   private async render() {
     const folder = this.folder ?? this.app.vault.getRoot();
     const sources = this.resolveSources(folder);
-
-    // Read everything up front (async), THEN clear + rebuild synchronously so
-    // overlapping refreshes can't interleave and duplicate the panel.
     const datas = await Promise.all(
       sources.map((s) => this.app.vault.cachedRead(s.file)),
     );
@@ -192,7 +344,18 @@ class TodoMdView extends ItemView {
     root.empty();
     root.addClass("tmt-root");
 
-    this.renderHeader(root, folder);
+    const header = root.createDiv({ cls: "tmt-header" });
+    header.createDiv({ cls: "tmt-title", text: folderLabel(folder) || "Vault" });
+    const toggles = header.createDiv({ cls: "tmt-toggles" });
+    toggleButton(toggles, "Show completed", this.showCompleted, () => {
+      this.showCompleted = !this.showCompleted;
+      void this.render();
+    });
+    toggleButton(toggles, "Show deferred", this.showDeferred, () => {
+      this.showDeferred = !this.showDeferred;
+      void this.render();
+    });
+
     this.renderQuickAdd(root);
 
     if (sources.length === 0) {
@@ -212,54 +375,26 @@ class TodoMdView extends ItemView {
       if (multi) {
         if (tasks.length === 0) return;
         listWrap.createDiv({ cls: "tmt-source", text: folderLabel(src.folder) });
-      }
-      if (tasks.length === 0 && !multi) {
+      } else if (tasks.length === 0) {
         listWrap.createDiv({ cls: "tmt-empty", text: "Nothing to show" });
         return;
       }
       for (const task of tasks) {
-        this.renderTask(listWrap, src.file, task, today);
+        renderTaskRow(this.app, listWrap, src.file, task, today, () =>
+          this.onToggle(src.file, task),
+        );
       }
     });
   }
 
   private visibleTasks(tasks: Task[], today: string): Task[] {
-    const visible = tasks.filter((t) => {
-      if (t.done && !this.showCompleted) return false;
-      if (!t.done && !this.showDeferred && this.isDeferred(t, today)) return false;
-      return true;
-    });
-    visible.sort((a, b) => this.compareTasks(a, b));
-    return visible;
-  }
-
-  private renderHeader(root: HTMLElement, folder: TFolder) {
-    const header = root.createDiv({ cls: "tmt-header" });
-    const title = header.createDiv({ cls: "tmt-title" });
-    title.setText(folderLabel(folder) || "Vault");
-
-    const toggles = header.createDiv({ cls: "tmt-toggles" });
-    this.toggleButton(toggles, "Show completed", this.showCompleted, () => {
-      this.showCompleted = !this.showCompleted;
-      void this.render();
-    });
-    this.toggleButton(toggles, "Show deferred", this.showDeferred, () => {
-      this.showDeferred = !this.showDeferred;
-      void this.render();
-    });
-  }
-
-  private toggleButton(
-    parent: HTMLElement,
-    label: string,
-    on: boolean,
-    onClick: () => void,
-  ) {
-    const btn = parent.createEl("button", {
-      cls: "tmt-toggle" + (on ? " is-on" : ""),
-      text: label,
-    });
-    btn.addEventListener("click", onClick);
+    return tasks
+      .filter((t) => {
+        if (t.done && !this.showCompleted) return false;
+        if (!t.done && !this.showDeferred && isDeferred(t, today)) return false;
+        return true;
+      })
+      .sort(compareTasks);
   }
 
   private renderQuickAdd(root: HTMLElement) {
@@ -278,102 +413,15 @@ class TodoMdView extends ItemView {
     });
   }
 
-  private isDeferred(t: Task, today: string): boolean {
-    const th = t.kv["t"];
-    return !!th && isIsoDate(th) && th > today;
-  }
-
-  private compareTasks(a: Task, b: Task): number {
-    if (a.done !== b.done) return a.done ? 1 : -1;
-    if (a.done && b.done) {
-      return (b.completedDate ?? "").localeCompare(a.completedDate ?? "");
-    }
-    const pr = priRank(a.priority) - priRank(b.priority);
-    if (pr !== 0) return pr;
-    const ad = a.kv["due"] ?? "9999-99-99";
-    const bd = b.kv["due"] ?? "9999-99-99";
-    if (ad !== bd) return ad < bd ? -1 : 1;
-    return (a.createdDate ?? "9999-99-99").localeCompare(b.createdDate ?? "9999-99-99");
-  }
-
-  private renderTask(list: HTMLElement, file: TFile, task: Task, today: string) {
-    const row = list.createDiv({ cls: "tmt-task" + (task.done ? " is-done" : "") });
-
-    const checkbox = row.createEl("input", { type: "checkbox", cls: "tmt-check" });
-    checkbox.checked = task.done;
-    checkbox.addEventListener("click", (e) => {
-      e.preventDefault();
-      void this.toggleTask(file, task);
-    });
-
-    const main = row.createDiv({ cls: "tmt-task-main" });
-
-    if (task.priority) {
-      const cls = PRIORITY_CLASS[task.priority] ?? "tmt-pri-other";
-      main.createSpan({ cls: `tmt-badge ${cls}`, text: task.priority });
-    }
-
-    const desc = main.createSpan({ cls: "tmt-desc" });
-    this.renderDescription(desc, file, task.description || "(empty)");
-
-    const meta = main.createDiv({ cls: "tmt-meta" });
-    for (const p of task.projects) {
-      meta.createSpan({ cls: "tmt-chip tmt-project", text: `+${p}` });
-    }
-    for (const c of task.contexts) {
-      meta.createSpan({ cls: "tmt-chip tmt-context", text: `@${c}` });
-    }
-    const due = task.kv["due"];
-    if (due) {
-      let cls = "tmt-chip tmt-due";
-      if (isIsoDate(due)) {
-        if (due < today) cls += " is-overdue";
-        else if (due === today) cls += " is-today";
-      }
-      meta.createSpan({ cls, text: `due ${due}` });
-    }
-  }
-
-  private renderDescription(el: HTMLElement, file: TFile, text: string) {
-    const re = /\[\[([^\]]+)\]\]/g;
-    let last = 0;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(text)) !== null) {
-      if (m.index > last) el.appendText(text.slice(last, m.index));
-      const [target, alias] = m[1].split("|");
-      const link = el.createSpan({ cls: "tmt-wikilink", text: alias ?? target });
-      link.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.app.workspace.openLinkText(target, file.path, false);
-      });
-      last = m.index + m[0].length;
-    }
-    if (last < text.length) el.appendText(text.slice(last));
-  }
-
-  // --- writes ---
-
-  private async toggleTask(file: TFile, task: Task) {
-    const newLine = serialize(toggleDone(task, todayIso()));
-    let applied = false;
-    await this.app.vault.process(file, (data) => {
-      const lines = data.split("\n");
-      const idx = lines.indexOf(task.raw);
-      if (idx === -1) return data; // changed externally — don't overwrite
-      lines[idx] = newLine;
-      applied = true;
-      return lines.join("\n");
-    });
-    if (!applied) new Notice("todo.md changed externally — reloading");
+  private async onToggle(file: TFile, task: Task) {
+    await toggleTaskIn(this.app, file, task);
     this.refresh();
   }
 
-  /** Always append to the active folder's own todo.md (create it if missing). */
   private async addTask(value: string) {
     const folder = this.folder;
     if (!folder) return;
     const line = buildNewTaskLine(value, folderSlug(folder), todayIso());
-
     const path = todoPathFor(folder);
     const existing = this.app.vault.getAbstractFileByPath(path);
     if (existing instanceof TFile) {
@@ -382,9 +430,8 @@ class TodoMdView extends ItemView {
         return base + line + "\n";
       });
     } else {
-      const heading = folderLabel(folder);
       try {
-        await this.app.vault.create(path, `# TODO — ${heading}\n\n${line}\n`);
+        await this.app.vault.create(path, `# TODO — ${folderLabel(folder)}\n\n${line}\n`);
       } catch (e) {
         new Notice(`Could not create ${path}: ${e}`);
         return;
@@ -393,6 +440,132 @@ class TodoMdView extends ItemView {
     this.refresh();
   }
 }
+
+// --- global GTD view --------------------------------------------------------
+
+class GtdView extends ItemView {
+  private plugin: TodoMdPlugin;
+  private showCompleted = false;
+  private showDeferred = false;
+  private context: string | null = null;
+  private project: string | null = null;
+
+  constructor(leaf: WorkspaceLeaf, plugin: TodoMdPlugin) {
+    super(leaf);
+    this.plugin = plugin;
+  }
+
+  getViewType() {
+    return GTD_VIEW;
+  }
+  getDisplayText() {
+    return "All tasks (GTD)";
+  }
+  getIcon() {
+    return "list-checks";
+  }
+
+  async onOpen() {
+    this.refresh();
+  }
+
+  refresh() {
+    void this.render();
+  }
+
+  private async render() {
+    const files = this.app.vault
+      .getMarkdownFiles()
+      .filter((f) => f.name === TODO_FILENAME)
+      .sort((a, b) => a.path.localeCompare(b.path));
+    const datas = await Promise.all(files.map((f) => this.app.vault.cachedRead(f)));
+
+    const all: Located[] = [];
+    files.forEach((file, i) => {
+      for (const task of parseFile(datas[i])) all.push({ file, task });
+    });
+
+    const contexts = sortedDistinct(all.flatMap((l) => l.task.contexts));
+    const projects = sortedDistinct(all.flatMap((l) => l.task.projects));
+    // Drop a stale selection if its value no longer exists anywhere.
+    if (this.context && !contexts.includes(this.context)) this.context = null;
+    if (this.project && !projects.includes(this.project)) this.project = null;
+
+    const root = this.contentEl;
+    root.empty();
+    root.addClass("tmt-root");
+
+    const header = root.createDiv({ cls: "tmt-header" });
+    header.createDiv({ cls: "tmt-title", text: "All tasks" });
+    const toggles = header.createDiv({ cls: "tmt-toggles" });
+    toggleButton(toggles, "Show completed", this.showCompleted, () => {
+      this.showCompleted = !this.showCompleted;
+      void this.render();
+    });
+    toggleButton(toggles, "Show deferred", this.showDeferred, () => {
+      this.showDeferred = !this.showDeferred;
+      void this.render();
+    });
+
+    const filters = root.createDiv({ cls: "tmt-filters" });
+    this.filterSelect(filters, "@", contexts, this.context, (v) => {
+      this.context = v;
+      void this.render();
+    });
+    this.filterSelect(filters, "+", projects, this.project, (v) => {
+      this.project = v;
+      void this.render();
+    });
+
+    const today = todayIso();
+    const visible = all
+      .filter((l) => {
+        const t = l.task;
+        if (t.done && !this.showCompleted) return false;
+        if (!t.done && !this.showDeferred && isDeferred(t, today)) return false;
+        if (this.context && !t.contexts.includes(this.context)) return false;
+        if (this.project && !t.projects.includes(this.project)) return false;
+        return true;
+      })
+      .sort((a, b) => compareTasks(a.task, b.task));
+
+    const count = root.createDiv({ cls: "tmt-count" });
+    count.setText(`${visible.length} task${visible.length === 1 ? "" : "s"}`);
+
+    const list = root.createDiv({ cls: "tmt-list" });
+    if (visible.length === 0) {
+      list.createDiv({ cls: "tmt-empty", text: "No matching tasks" });
+      return;
+    }
+    for (const { file, task } of visible) {
+      renderTaskRow(this.app, list, file, task, today, () => this.onToggle(file, task), fileFolderLabel(file));
+    }
+  }
+
+  private filterSelect(
+    parent: HTMLElement,
+    sigil: string,
+    values: string[],
+    selected: string | null,
+    onChange: (value: string | null) => void,
+  ) {
+    const sel = parent.createEl("select", { cls: "tmt-filter-select dropdown" });
+    const allOpt = sel.createEl("option", { text: `${sigil} all`, value: "" });
+    if (!selected) allOpt.selected = true;
+    for (const v of values) {
+      const opt = sel.createEl("option", { text: `${sigil}${v}`, value: v });
+      if (v === selected) opt.selected = true;
+    }
+    sel.addEventListener("change", () => onChange(sel.value || null));
+  }
+
+  private async onToggle(file: TFile, task: Task) {
+    await toggleTaskIn(this.app, file, task);
+    this.refresh();
+  }
+}
+
+// --- settings ---------------------------------------------------------------
 
 class TodoMdSettingTab extends PluginSettingTab {
   plugin: TodoMdPlugin;
@@ -408,9 +581,7 @@ class TodoMdSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Task scope")
-      .setDesc(
-        "Which todo.md files the panel shows for the active note's folder.",
-      )
+      .setDesc("Which todo.md files the folder panel shows for the active note.")
       .addDropdown((dd) =>
         dd
           .addOption("folder", "This folder only")

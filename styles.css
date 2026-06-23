@@ -61,6 +61,26 @@
   border-radius: 6px;
 }
 
+.tmt-filters {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.tmt-filter-select {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: var(--font-ui-smaller);
+}
+.tmt-count {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-faint);
+  margin: 0 2px 4px;
+}
+.tmt-src-chip {
+  color: var(--text-faint);
+  font-style: italic;
+}
+
 .tmt-list {
   display: flex;
   flex-direction: column;
