@@ -1,0 +1,145 @@
+.tmt-root {
+  padding: 8px 10px;
+  font-size: var(--font-ui-small);
+}
+
+.tmt-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.tmt-title {
+  font-weight: 600;
+  color: var(--text-normal);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tmt-toggles {
+  display: flex;
+  gap: 4px;
+}
+.tmt-toggle {
+  font-size: var(--font-ui-smaller);
+  padding: 2px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  background: var(--background-modifier-border);
+  color: var(--text-muted);
+  border: none;
+}
+.tmt-toggle.is-on {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.tmt-quickadd {
+  margin-bottom: 8px;
+}
+.tmt-quickadd-input {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+}
+
+.tmt-placeholder {
+  text-align: center;
+  color: var(--text-muted);
+  padding: 24px 8px;
+}
+.tmt-placeholder-title {
+  margin-bottom: 10px;
+}
+.tmt-create,
+.tmt-toggle {
+  cursor: pointer;
+}
+.tmt-create {
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+
+.tmt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tmt-empty {
+  color: var(--text-faint);
+  padding: 8px 2px;
+}
+
+.tmt-task {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 4px;
+  border-radius: 6px;
+}
+.tmt-task:hover {
+  background: var(--background-modifier-hover);
+}
+.tmt-task.is-done .tmt-desc {
+  color: var(--text-faint);
+  text-decoration: line-through;
+}
+.tmt-check {
+  margin-top: 2px;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.tmt-task-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  min-width: 0;
+}
+.tmt-desc {
+  color: var(--text-normal);
+  word-break: break-word;
+}
+.tmt-wikilink {
+  color: var(--link-color);
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.tmt-badge {
+  flex: 0 0 auto;
+  font-size: var(--font-ui-smaller);
+  font-weight: 700;
+  line-height: 1.2;
+  padding: 0 5px;
+  border-radius: 4px;
+  color: var(--text-on-accent);
+}
+.tmt-pri-a { background: var(--color-red); }
+.tmt-pri-b { background: var(--color-orange); }
+.tmt-pri-c { background: var(--color-blue); }
+.tmt-pri-other { background: var(--background-modifier-border); color: var(--text-muted); }
+
+.tmt-meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.tmt-chip {
+  font-size: var(--font-ui-smaller);
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--background-modifier-border);
+  color: var(--text-muted);
+}
+.tmt-project { color: var(--color-green); }
+.tmt-context { color: var(--color-purple); }
+.tmt-due.is-overdue {
+  color: var(--text-on-accent);
+  background: var(--color-red);
+}
+.tmt-due.is-today {
+  font-weight: 700;
+  color: var(--text-normal);
+}

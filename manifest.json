@@ -1,0 +1,9 @@
+{
+  "id": "todo-md-tasks",
+  "name": "todo.md Tasks",
+  "version": "0.1.0",
+  "minAppVersion": "1.4.0",
+  "description": "Folder-scoped task panel for the todo.md format (todo.txt with GFM checkboxes). Shows tasks from the nearest todo.md, toggle and quick-add inline.",
+  "author": "Rafał",
+  "isDesktopOnly": false
+}
